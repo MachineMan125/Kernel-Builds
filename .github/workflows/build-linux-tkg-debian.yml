@@ -1,3 +1,6 @@
+# Revision 19: Linux 7.3.7 support. 7.3.7 changed the locals of __alloc_pages_slowpath() in mm/page_alloc.c, so
+#   0003-glitched-base.patch (every scheduler) rejected its woke_kswapd hunk and every scheduled build stopped in
+#   prepare. A new step rebuilds that hunk anchored on "unsigned long alloc_start_time = jiffies;".
 # Revision 18: adds the e485 profile (Lenovo ThinkPad E485, Ryzen 3 2200U Zen 1 / Raven Ridge, 2C/4T, 7.3-latest, znver1,
 #   BORE, 1000 Hz with tickless idle). cpu_arch gains znver1; the Intel -march ladder becomes a per-profile list of safe
 #   targets, so an AMD profile only accepts x86-64 or its own target. AUTO_MACHINES entries may now carry their own
@@ -457,6 +460,38 @@ jobs:
         fi
         { echo '### Scheduler'; sed 's/^/    /' dist/metadata/scheduler.txt; } >> "$GITHUB_STEP_SUMMARY"
         cat dist/metadata/scheduler.txt
+    - name: Rebuild glitched-base page_alloc.c woke_kswapd hunk (7.3.7+)
+      run: |
+        python3 - <<'PYCODE'
+        # 0003-glitched-base.patch (applied for every scheduler) adds "bool woke_kswapd = false;" to the locals of
+        # __alloc_pages_slowpath() with "bool can_retry_reserves = true;" and "if (unlikely(nofail)) {" as context.
+        # 7.3.7 moved the can_retry_reserves initialisation to the restart label and added a costly-__GFP_NORETRY
+        # check after the locals, so the hunk fails ("Hunk #2 FAILED at 4743", mm/page_alloc.c.rej) and linux-tkg
+        # stops in prepare for every machine (scheduled run 46531568910). The hunk is rebuilt as a one-line insertion
+        # anchored only on "unsigned long alloc_start_time = jiffies;" and the blank line after it, which are the same
+        # on 7.3.1 - 7.3.7. Declaration order of the locals does not matter. verify-config.py still fails on any .rej.
+        import os,re,pathlib
+        e=os.environ; p=pathlib.Path(e['GITHUB_WORKSPACE'])
+        f=p/'linux-tkg/linux-tkg-patches'/e['BUILD_SERIES']/'0003-glitched-base.patch'
+        out=p/'dist/metadata/glitched-base-fix.txt'
+        def note(msg,level='notice'):
+            print(f'::{level}::glitched-base-fix: {msg}'); out.write_text(msg+'\n')
+        if not f.is_file(): note(f'no 0003-glitched-base.patch for {e["BUILD_SERIES"]}; nothing to do'); raise SystemExit(0)
+        s=f.read_text()
+        minimal=(' \tunsigned long alloc_start_time = jiffies;\n'
+                 '+\tbool woke_kswapd = false;\n'
+                 ' \n')
+        if minimal in s: note('patch already carries the minimal woke_kswapd hunk; nothing to do'); raise SystemExit(0)
+        rx=re.compile(r'^@@ -(\d+),\d+ \+(\d+),\d+ @@ (__alloc_pages_slowpath\([^\n]*)\n(?:[ \n][^\n]*\n|\n)*?\+\tbool woke_kswapd = false;\n(?:[ \n][^\n]*\n|\n)*?(?=^@@ |^diff |\Z)',re.M)
+        hits=list(rx.finditer(s))
+        if not hits: note('woke_kswapd hunk not found in 0003-glitched-base.patch; review before updating TKG_REF','warning'); raise SystemExit(0)
+        if len(hits)>1: note(f'{len(hits)} woke_kswapd hunks found; expected one','error'); raise SystemExit(1)
+        m=hits[0]
+        if 'alloc_start_time = jiffies;' not in m.group(0): note('alloc_start_time anchor missing from the woke_kswapd hunk; review 0003-glitched-base.patch','error'); raise SystemExit(1)
+        # Line numbers are only a starting point for patch's search; the old hunk's are close enough.
+        f.write_text(s[:m.start()]+f'@@ -{m[1]},2 +{m[2]},3 @@ {m[3]}\n'+minimal+s[m.end():])
+        note('replaced woke_kswapd hunk with an alloc_start_time-anchored insertion')
+        PYCODE
     - name: Fix scheduler SCHED_CLASS_EXT Kconfig hunk
       if: contains(fromJSON('["muqss","pds","bmq"]'), env.BUILD_SCHEDULER)
       run: |
