@@ -47,7 +47,7 @@
 #
 # Device profiles (kernel, -march, timer Hz, max logical CPUs):
 #   nuc7          v7.3.1    skylake    500  4   Intel NUC7, active intel_pstate
-#   i3-6100       v7.3.1    skylake    500  4   Core i3-6100 desktop (2C/4T, one L3), active intel_pstate
+#   i3-6100       7.3-latest skylake   500  4  Core i3-6100 desktop (2C/4T, one L3), active intel_pstate
 #   optiplex3090  v7.3.1    skylake    500  12  Dell OptiPlex 3090 (i5-10500T Comet Lake, 6C/12T, one L3), active intel_pstate
 #   z220          v6.18.60  ivybridge  500  8   HP Z220
 #   e6410         v6.18.60  westmere   300  4   Dell Latitude E6410 (adds swap / zswap)
@@ -337,7 +337,7 @@ jobs:
         # Comet Lake (i5-10500T) is a Skylake-derived core; GCC has no separate cometlake target.
         profiles={
             'nuc7':        ('v7.3.1',  'skylake',  '500','4'),
-            'i3-6100':     ('v7.3.1',  'skylake',  '500','4'),
+            'i3-6100':     ('7.3-latest','skylake', '500','4'),
             'optiplex3090':('v7.3.1',  'skylake',  '500','12'),
             'z220':        ('v6.18.60','ivybridge','500','8'),
             'e6410':       ('v6.18.60','westmere', '300','4'),
