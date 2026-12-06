@@ -1,3 +1,7 @@
+# Revision 21: Linux 7.3.8 support. 7.3.8 added a zonelist-rebuild retry (goto restart) between got_pg: and return page;
+#   in __alloc_pages_slowpath(), so 0003-glitched-base.patch rejected its got_pg hunk and every build stopped in prepare
+#   (run 47652720748). A new step rebuilds that hunk without context after got_pg: and clears woke_kswapd after
+#   dropping the kswapd_waiters reference, so a restart takes a fresh one. Checked to apply on 7.3.1, 7.3.7 and 7.3.8.
 # Revision 20: manual "all devices" runs. A new workflow_dispatch checkbox, all_devices, makes a run started by hand do
 #   exactly what the daily schedule does (newest AUTO_SERIES release, every AUTO_MACHINES entry that lacks it, published
 #   Releases); the other inputs are then ignored.
@@ -500,6 +504,45 @@ jobs:
         # Line numbers are only a starting point for patch's search; the old hunk's are close enough.
         f.write_text(s[:m.start()]+f'@@ -{m[1]},2 +{m[2]},3 @@ {m[3]}\n'+minimal+s[m.end():])
         note('replaced woke_kswapd hunk with an alloc_start_time-anchored insertion')
+        PYCODE
+    - name: Rebuild glitched-base page_alloc.c got_pg hunk (7.3.8+)
+      run: |
+        python3 - <<'PYCODE'
+        # 0003-glitched-base.patch also moves warn_alloc() below the got_pg label of __alloc_pages_slowpath() and drops the
+        # kswapd_waiters reference there, with "return page;" right after got_pg: as context. 7.3.8 ("mm/page_alloc: retry
+        # allocations that raced with a zonelist rebuild") puts a zonelist check between got_pg: and return page; that can
+        # goto restart, so the hunk fails ("Hunk #4 FAILED at 5024") and linux-tkg stops in prepare for every machine.
+        # The hunk is rebuilt without the context after got_pg:, so it applies to 7.3.1 - 7.3.8 alike. It drops the reference
+        # straight after got_pg: and clears woke_kswapd, so a 7.3.8+ restart takes a fresh reference at retry: rather than
+        # leaving the loop without one and dropping it twice. verify-config.py still fails on any .rej.
+        import os,re,pathlib
+        e=os.environ; p=pathlib.Path(e['GITHUB_WORKSPACE'])
+        f=p/'linux-tkg/linux-tkg-patches'/e['BUILD_SERIES']/'0003-glitched-base.patch'
+        out=p/'dist/metadata/glitched-base-gotpg-fix.txt'
+        def note(msg,level='notice'):
+            print(f'::{level}::glitched-base-gotpg-fix: {msg}'); out.write_text(msg+'\n')
+        if not f.is_file(): note(f'no 0003-glitched-base.patch for {e["BUILD_SERIES"]}; nothing to do'); raise SystemExit(0)
+        s=f.read_text()
+        new=('-\twarn_alloc(gfp_mask, ac->nodemask,\n'
+             '-\t\t\t"page allocation failure: order:%u", order);\n'
+             ' got_pg:\n'
+             '+\tif (woke_kswapd) {\n'
+             '+\t\tatomic_long_dec(&kswapd_waiters);\n'
+             '+\t\twoke_kswapd = false;\n'
+             '+\t}\n'
+             '+\tif (!page)\n'
+             '+\t\twarn_alloc(gfp_mask, ac->nodemask,\n'
+             '+\t\t\t\t"page allocation failure: order:%u", order);\n')
+        if new in s: note('patch already carries the rebuilt got_pg hunk; nothing to do'); raise SystemExit(0)
+        rx=re.compile(r'^@@ -(\d+),\d+ \+(\d+),\d+ @@ (__alloc_pages_slowpath\([^\n]*)\n(?:[ \n][^\n]*\n|\n)*?(?:-[^\n]*\n)* got_pg:\n\+\tif \(woke_kswapd\)\n\+\t\tatomic_long_dec\(&kswapd_waiters\);\n(?:[-+ \n][^\n]*\n|\n)*?(?=^@@ |^diff |^-- \n|\Z)',re.M)
+        hits=list(rx.finditer(s))
+        if not hits: note('got_pg kswapd_waiters hunk not found in 0003-glitched-base.patch; review before updating TKG_REF','warning'); raise SystemExit(0)
+        if len(hits)>1: note(f'{len(hits)} got_pg kswapd_waiters hunks found; expected one','error'); raise SystemExit(1)
+        m=hits[0]
+        if 'warn_alloc(gfp_mask, ac->nodemask,' not in m.group(0): note('warn_alloc missing from the got_pg hunk; review 0003-glitched-base.patch','error'); raise SystemExit(1)
+        # No leading or trailing context: patch finds the hunk by the two removed warn_alloc lines, which are unique.
+        f.write_text(s[:m.start()]+f'@@ -{int(m[1])+3},3 +{int(m[2])+3},8 @@ {m[3]}\n'+new+s[m.end():])
+        note('replaced got_pg kswapd_waiters hunk with a version that does not depend on the lines after got_pg:')
         PYCODE
     - name: Fix scheduler SCHED_CLASS_EXT Kconfig hunk
       if: contains(fromJSON('["muqss","pds","bmq"]'), env.BUILD_SCHEDULER)
