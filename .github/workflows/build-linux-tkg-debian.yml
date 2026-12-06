@@ -1,3 +1,6 @@
+# Revision 20: manual "all devices" runs. A new workflow_dispatch checkbox, all_devices, makes a run started by hand do
+#   exactly what the daily schedule does (newest AUTO_SERIES release, every AUTO_MACHINES entry that lacks it, published
+#   Releases); the other inputs are then ignored.
 # Revision 19: Linux 7.3.7 support. 7.3.7 changed the locals of __alloc_pages_slowpath() in mm/page_alloc.c, so
 #   0003-glitched-base.patch (every scheduler) rejected its woke_kswapd hunk and every scheduled build stopped in
 #   prepare. A new step rebuilds that hunk anchored on "unsigned long alloc_start_time = jiffies;".
@@ -59,7 +62,7 @@
 # MuQSS on optiplex3090: smt (default) = 6 queues, one per core; none = 12 queues; mc and wider = one queue
 # for all 12 threads (single die, single L3, so mc / mc-llc / smp / all behave the same).
 name: Build linux-tkg (Devuan device profiles)
-run-name: "${{ github.event_name == 'schedule' && 'Scheduled check for a new stable kernel' || format('{0} / {1} / {2}{3}', inputs.machine, inputs.kernel_version, inputs.cpu_scheduler, inputs.build_label && format(' / {0}', inputs.build_label) || '') }}"
+run-name: "${{ (github.event_name == 'schedule' || inputs.all_devices) && format('{0} check for a new stable kernel', github.event_name == 'schedule' && 'Scheduled' || 'Manual all-devices') || format('{0} / {1} / {2}{3}', inputs.machine, inputs.kernel_version, inputs.cpu_scheduler, inputs.build_label && format(' / {0}', inputs.build_label) || '') }}"
 'on':
   schedule:
   # 09:43 UTC every day. GitHub only runs schedules from the default branch and pauses them
@@ -67,6 +70,11 @@ run-name: "${{ github.event_name == 'schedule' && 'Scheduled check for a new sta
   - cron: '47 9 * * *'
   workflow_dispatch:
     inputs:
+      all_devices:
+        description: 'All devices: do what the daily schedule does (newest AUTO_SERIES kernel for every AUTO_MACHINES entry that lacks it, then publish Releases). Every other input below is ignored.'
+        required: false
+        type: boolean
+        default: false
       machine:
         description: Device profile; requires configs/<machine>.config in this repository
         required: true
@@ -231,7 +239,8 @@ jobs:
     - name: Decide what to build
       id: plan
       env:
-        EVENT: ${{ github.event_name }}
+        # A manual run with all_devices ticked is planned exactly like a scheduled one.
+        EVENT: ${{ (github.event_name == 'schedule' || inputs.all_devices) && 'schedule' || github.event_name }}
         INPUTS_JSON: ${{ toJSON(inputs) }}
         GH_TOKEN: ${{ github.token }}
       run: |
