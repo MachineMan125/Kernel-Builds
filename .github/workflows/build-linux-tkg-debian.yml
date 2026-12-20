@@ -1,3 +1,7 @@
+# Revision 22: Linux 7.3.10 BORE support and forced rebuilds. 7.3.10 renamed requeue_delayed_entity() to
+#   requeue_delayed_task() and dropped its second call, so 0001-bore.patch rejected 3 fair.c hunks (run 50677656070, e485).
+#   A new step renames those hunks and drops the stale one on 7.3.10+. A new checkbox, force_rebuild, makes an
+#   all_devices run rebuild every AUTO_MACHINES entry even when its Release already has the kernel (assets are replaced).
 # Revision 21: Linux 7.3.8 support. 7.3.8 added a zonelist-rebuild retry (goto restart) between got_pg: and return page;
 #   in __alloc_pages_slowpath(), so 0003-glitched-base.patch rejected its got_pg hunk and every build stopped in prepare
 #   (run 47652720748). A new step rebuilds that hunk without context after got_pg: and clears woke_kswapd after
@@ -66,7 +70,7 @@
 # MuQSS on optiplex3090: smt (default) = 6 queues, one per core; none = 12 queues; mc and wider = one queue
 # for all 12 threads (single die, single L3, so mc / mc-llc / smp / all behave the same).
 name: Build linux-tkg (Devuan device profiles)
-run-name: "${{ (github.event_name == 'schedule' || inputs.all_devices) && format('{0} check for a new stable kernel', github.event_name == 'schedule' && 'Scheduled' || 'Manual all-devices') || format('{0} / {1} / {2}{3}', inputs.machine, inputs.kernel_version, inputs.cpu_scheduler, inputs.build_label && format(' / {0}', inputs.build_label) || '') }}"
+run-name: "${{ (github.event_name == 'schedule' || inputs.all_devices) && format('{0} check for a new stable kernel', github.event_name == 'schedule' && 'Scheduled' || (inputs.force_rebuild && 'Manual all-devices FORCED' || 'Manual all-devices')) || format('{0} / {1} / {2}{3}', inputs.machine, inputs.kernel_version, inputs.cpu_scheduler, inputs.build_label && format(' / {0}', inputs.build_label) || '') }}"
 'on':
   schedule:
   # 09:43 UTC every day. GitHub only runs schedules from the default branch and pauses them
@@ -76,6 +80,11 @@ run-name: "${{ (github.event_name == 'schedule' || inputs.all_devices) && format
     inputs:
       all_devices:
         description: 'All devices: do what the daily schedule does (newest AUTO_SERIES kernel for every AUTO_MACHINES entry that lacks it, then publish Releases). Every other input below is ignored.'
+        required: false
+        type: boolean
+        default: false
+      force_rebuild:
+        description: 'Force rebuild (only with All devices): rebuild every machine even if it already has this kernel; its Release files are replaced.'
         required: false
         type: boolean
         default: false
@@ -246,6 +255,8 @@ jobs:
         # A manual run with all_devices ticked is planned exactly like a scheduled one.
         EVENT: ${{ (github.event_name == 'schedule' || inputs.all_devices) && 'schedule' || github.event_name }}
         INPUTS_JSON: ${{ toJSON(inputs) }}
+        # Only honoured on all_devices runs; a scheduled run has no inputs, so this is always false there.
+        FORCE: ${{ (inputs.all_devices && inputs.force_rebuild) && 'true' || 'false' }}
         GH_TOKEN: ${{ github.token }}
       run: |
         LATEST=''
@@ -292,7 +303,8 @@ jobs:
                 tag=f'linux-{ver}-{s}'
                 if not pathlib.Path('configs',m+'.config').is_file():
                     print(f'::warning::{m} is in AUTO_MACHINES but configs/{m}.config is missing; skipped'); notes.append(f'{m} ({s}): skipped, no configs/{m}.config')
-                elif f'SHA256SUMS-{m}.txt' in have(tag): notes.append(f'{m} ({s}): already built')
+                elif f'SHA256SUMS-{m}.txt' in have(tag) and e['FORCE']!='true': notes.append(f'{m} ({s}): already built')
+                elif f'SHA256SUMS-{m}.txt' in have(tag): todo.append((m,s)); groups.setdefault(s,[]).append(m); notes.append(f'{m} ({s}): already built, rebuilding (forced)')
                 else: todo.append((m,s)); groups.setdefault(s,[]).append(m); notes.append(f'{m} ({s}): to build')
             # The same settings a manual run uses by default, with the machine's scheduler and an exact kernel tag
             # so that every machine builds the same release.
