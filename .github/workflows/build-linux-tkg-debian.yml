@@ -544,6 +544,51 @@ jobs:
         f.write_text(s[:m.start()]+f'@@ -{int(m[1])+3},3 +{int(m[2])+3},8 @@ {m[3]}\n'+new+s[m.end():])
         note('replaced got_pg kswapd_waiters hunk with a version that does not depend on the lines after got_pg:')
         PYCODE
+    - name: Rebuild BORE requeue_delayed hunks (7.3.10+)
+      if: env.BUILD_SCHEDULER == 'bore'
+      run: |
+        python3 - <<'PYCODE'
+        # 0001-bore.patch passes the enqueue flags into requeue_delayed_entity() so a delayed task that wakes up is
+        # placed with ENQUEUE_WAKEUP. 7.3.10 renamed it requeue_delayed_task() and removed the second call
+        # ("if (se->on_rq && se->sched_delayed)") from enqueue_task_fair(); that path now only WARNs. The patch then
+        # fails with "3 out of 23 hunks FAILED" in kernel/sched/fair.c (run 50677656070), and the body hunk still
+        # applies to the renamed function, where "flags" would be undefined. On 7.3.10+ the fair.c section is
+        # renamed to requeue_delayed_task() and the hunk for the removed call is dropped. 7.3.1 - 7.3.9 are left
+        # alone. verify-config.py still fails the build on any .rej file.
+        import os,re,pathlib
+        e=os.environ; p=pathlib.Path(e['GITHUB_WORKSPACE'])
+        f=p/'linux-tkg/linux-tkg-patches'/e['BUILD_SERIES']/'0001-bore.patch'
+        out=p/'dist/metadata/bore-requeue-fix.txt'
+        def note(msg,level='notice'):
+            print(f'::{level}::bore-requeue-fix: {msg}'); out.write_text(msg+'\n')
+        def fail(msg):
+            note(msg,'error'); raise SystemExit(1)
+        v=re.match(r'v?(\d+)\.(\d+)(?:\.(\d+))?',e['BUILD_VERSION'])
+        if not v: fail(f"cannot parse BUILD_VERSION {e['BUILD_VERSION']!r}")
+        ver=(int(v[1]),int(v[2]),int(v[3] or 0))
+        if not (7,3,10)<=ver<(7,4,0): note(f"{e['BUILD_VERSION']} still has requeue_delayed_entity(); nothing to do"); raise SystemExit(0)
+        if not f.is_file(): note(f'no 0001-bore.patch for {e["BUILD_SERIES"]}; nothing to do'); raise SystemExit(0)
+        s=f.read_text()
+        sec=re.compile(r'^diff --git a/kernel/sched/fair\.c b/kernel/sched/fair\.c\n.*?(?=^diff --git |^From [0-9a-f]{40} |^-- $|\Z)',re.M|re.S)
+        secs=list(sec.finditer(s))
+        if len(secs)!=1: fail(f'{len(secs)} kernel/sched/fair.c sections in 0001-bore.patch; expected one')
+        m=secs[0]; t=m.group(0)
+        if 'requeue_delayed_entity' not in t: note('fair.c section no longer references requeue_delayed_entity(); nothing to do'); raise SystemExit(0)
+        # Drop the hunk for the second call, which 7.3.10 removed.
+        hunk=re.compile(r'^@@ [^\n]*\n(?:[-+ \\\n][^\n]*\n|\n)*?(?=^@@ |\Z)',re.M)
+        dropped=0; parts=[]; last=0
+        for h in hunk.finditer(t):
+            if ' \tif (se->on_rq && se->sched_delayed)\n' in h.group(0) and '+\t\trequeue_delayed_entity(cfs_rq, se, flags);\n' in h.group(0):
+                parts.append(t[last:h.start()]); last=h.end(); dropped+=1
+        parts.append(t[last:]); t=''.join(parts)
+        if dropped!=1: fail(f'{dropped} hunks for the removed "se->on_rq && se->sched_delayed" call; expected one, review 0001-bore.patch')
+        t=t.replace('requeue_delayed_entity','requeue_delayed_task')
+        for need in ('+requeue_delayed_task(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)\n',
+                     '+\t\trequeue_delayed_task(cfs_rq, se, flags);\n'):
+            if need not in t: fail(f'expected line missing after rewrite: {need.strip()!r}; review 0001-bore.patch')
+        f.write_text(s[:m.start()]+t+s[m.end():])
+        note('renamed requeue_delayed_entity() to requeue_delayed_task() in the fair.c hunks and dropped the hunk for the call removed in 7.3.10')
+        PYCODE
     - name: Fix scheduler SCHED_CLASS_EXT Kconfig hunk
       if: contains(fromJSON('["muqss","pds","bmq"]'), env.BUILD_SCHEDULER)
       run: |
