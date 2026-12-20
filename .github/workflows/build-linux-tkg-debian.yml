@@ -1020,7 +1020,20 @@ jobs:
           ls -lh out
           first=${built# }; first=${first%% *}
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # A machine is only republished here on a forced rebuild. Its package names carry the run ID
+            # (-r<run><attempt>), so --clobber alone would leave the previous run's .debs beside the new ones while
+            # SHA256SUMS-<machine>.txt only lists the new ones. Upload first, then drop that machine's old packages.
             gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber
+            existing=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[].name')
+            for m in $built; do
+              while IFS= read -r a; do
+                [ -n "$a" ] || continue
+                case "$a" in linux-image-*"-tkg-${m}-${SCHED}-"*.deb|linux-headers-*"-tkg-${m}-${SCHED}-"*.deb) ;; *) continue ;; esac
+                [ -e "out/$a" ] && continue
+                echo "Removing superseded $a"
+                gh release delete-asset "$TAG" "$a" --repo "$GITHUB_REPOSITORY" --yes
+              done <<< "$existing"
+            done
           else
             {
               echo "linux-tkg $VER with the $SCHED scheduler, built automatically for:$built."
