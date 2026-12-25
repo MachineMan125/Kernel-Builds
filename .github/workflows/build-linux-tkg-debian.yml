@@ -1,3 +1,5 @@
+# Revision 23: the schedule runs twice a week instead of once a day, and a new clear-empty-checks job makes each scheduled
+#   run delete earlier scheduled runs that found nothing to build.
 # Revision 22: Linux 7.3.10 BORE support and forced rebuilds. 7.3.10 renamed requeue_delayed_entity() to
 #   requeue_delayed_task() and dropped its second call, so 0001-bore.patch rejected 3 fair.c hunks (run 50677656070, e485).
 #   A new step renames those hunks and drops the stale one on 7.3.10+. A new checkbox, force_rebuild, makes an
@@ -7,7 +9,7 @@
 #   (run 47652720748). A new step rebuilds that hunk without context after got_pg: and clears woke_kswapd after
 #   dropping the kswapd_waiters reference, so a restart takes a fresh one. Checked to apply on 7.3.1, 7.3.7 and 7.3.8.
 # Revision 20: manual "all devices" runs. A new workflow_dispatch checkbox, all_devices, makes a run started by hand do
-#   exactly what the daily schedule does (newest AUTO_SERIES release, every AUTO_MACHINES entry that lacks it, published
+#   exactly what the schedule does (newest AUTO_SERIES release, every AUTO_MACHINES entry that lacks it, published
 #   Releases); the other inputs are then ignored.
 # Revision 19: Linux 7.3.7 support. 7.3.7 changed the locals of __alloc_pages_slowpath() in mm/page_alloc.c, so
 #   0003-glitched-base.patch (every scheduler) rejected its woke_kswapd hunk and every scheduled build stopped in
@@ -73,13 +75,13 @@ name: Build linux-tkg (Devuan device profiles)
 run-name: "${{ (github.event_name == 'schedule' || inputs.all_devices) && format('{0} check for a new stable kernel', github.event_name == 'schedule' && 'Scheduled' || (inputs.force_rebuild && 'Manual all-devices FORCED' || 'Manual all-devices')) || format('{0} / {1} / {2}{3}', inputs.machine, inputs.kernel_version, inputs.cpu_scheduler, inputs.build_label && format(' / {0}', inputs.build_label) || '') }}"
 'on':
   schedule:
-  # 09:43 UTC every day. GitHub only runs schedules from the default branch and pauses them
+  # Wednesday and Saturday, 09:47 UTC (often starts hours late). GitHub only runs schedules from the default branch and pauses them
   # after 60 days without commits (re-enable on the Actions page).
-  - cron: '47 9 * * *'
+  - cron: '47 9 * * 3,6'
   workflow_dispatch:
     inputs:
       all_devices:
-        description: 'All devices: do what the daily schedule does (newest AUTO_SERIES kernel for every AUTO_MACHINES entry that lacks it, then publish Releases). Every other input below is ignored.'
+        description: 'All devices: do what the scheduled run does (newest AUTO_SERIES kernel for every AUTO_MACHINES entry that lacks it, then publish Releases). Every other input below is ignored.'
         required: false
         type: boolean
         default: false
@@ -1036,3 +1038,40 @@ jobs:
           published="$published $TAG"
         done < <(jq -r '.[] | [.tag, .scheduler, .machines] | @tsv' <<< "$RELEASES")
         [ -n "$published" ] || { echo "::error::No machine built successfully; nothing to publish"; exit 1; }
+  # Deletes earlier scheduled runs that found nothing to build, so they do not pile up on the Actions page.
+  # A run cannot delete itself, so the newest check stays until the next one. Kept: runs that built something,
+  # runs that failed or were cancelled, and every manual run.
+  clear-empty-checks:
+    needs: plan
+    if: ${{ github.event_name == 'schedule' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # A cleanup problem must not mark the check or the build as failed.
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+    - name: Delete earlier checks that found no new kernel
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RUN_ID: ${{ github.run_id }}
+      run: |
+        api="repos/$GITHUB_REPOSITORY/actions"
+        ids=$(gh api --paginate "$api/workflows/build-linux-tkg-debian.yml/runs?event=schedule&status=success&per_page=100" --jq '.workflow_runs[].id')
+        n=0
+        for id in $ids; do
+          [ "$id" = "$RUN_ID" ] && continue
+          # Empty check: plan succeeded and the build and release jobs were both skipped.
+          empty=$(gh api "$api/runs/$id/jobs?filter=all&per_page=100" --jq '
+            [.jobs[] | select(.name | test("^(build|release)"))] as $work
+            | any(.jobs[]; .name == "plan" and .conclusion == "success")
+              and ($work | length) >= 2
+              and all($work[]; .conclusion == "skipped")') || { echo "::warning::Could not read run $id; left it alone"; continue; }
+          [ "$empty" = true ] || { echo "Keeping $id (it built something)"; continue; }
+          if gh api -X DELETE "$api/runs/$id"; then
+            echo "Deleted $id"; n=$((n+1))
+          else
+            echo "::warning::Could not delete run $id"
+          fi
+        done
+        echo "Deleted $n earlier check(s) that found no new kernel" >> "$GITHUB_STEP_SUMMARY"
